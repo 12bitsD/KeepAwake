@@ -11,7 +11,9 @@ mkdir -p "$APP_PATH/Contents/MacOS"
 swiftc \
     -O \
     -framework AppKit \
-    "$ROOT_DIR/Sources/main.swift" \
+    -framework Carbon \
+    -framework IOKit \
+    "$ROOT_DIR"/Sources/*.swift \
     -o "$APP_PATH/Contents/MacOS/KeepAwake"
 
 cp "$ROOT_DIR/Resources/Info.plist" "$APP_PATH/Contents/Info.plist"

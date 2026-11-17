@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 import Foundation
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
@@ -44,8 +45,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let customDurationMenuItem = NSMenuItem()
     private let sleepDisplayMenuItem = NSMenuItem()
     private let closedDisplayMenuItem = NSMenuItem()
+    private let brightnessMenuItem = NSMenuItem()
+    private let brightnessShortcutMenuItem = NSMenuItem()
+    private let brightnessController = BrightnessController()
+    private let globalHotKey = GlobalHotKey()
     private var customDurationWindow: NSWindow?
     private var customDurationField: NSTextField?
+    private var shortcutWindow: NSWindow?
+    private var shortcutField: NSTextField?
+    private var shortcutHint: NSTextField?
+    private var shortcutEventMonitor: Any?
     private var durationMenuItems: [Duration: NSMenuItem] = [:]
     private var caffeinateProcess: Process?
     private var expirationDate: Date?
@@ -75,10 +84,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         configureMenu()
+        brightnessController.onChange = { [weak self] in
+            self?.updateInterface()
+        }
+        brightnessController.onError = { [weak self] message in
+            self?.presentError(message)
+        }
+        globalHotKey.onTrigger = { [weak self] in
+            self?.brightnessController.toggleMinimumBrightness()
+        }
+        globalHotKey.onRegistrationFailure = { [weak self] message in
+            self?.presentError(message)
+        }
+        brightnessController.start()
+        globalHotKey.start()
         updateInterface()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        globalHotKey.stop()
+        brightnessController.restoreForTermination()
         stopKeepingAwake()
     }
 
@@ -123,6 +148,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         menu.addItem(closedDisplayMenuItem)
         menu.addItem(.separator())
 
+        brightnessMenuItem.target = self
+        brightnessMenuItem.action = #selector(toggleMinimumBrightnessMode)
+        menu.addItem(brightnessMenuItem)
+
+        brightnessShortcutMenuItem.target = self
+        brightnessShortcutMenuItem.action = #selector(presentShortcutDialog)
+        menu.addItem(brightnessShortcutMenuItem)
+        menu.addItem(.separator())
+
         let quitItem = NSMenuItem(title: "退出不熄屏", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.addItem(quitItem)
     }
@@ -132,6 +166,94 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             startKeepingAwake()
         } else {
             stopKeepingAwake()
+        }
+    }
+
+    @objc private func toggleMinimumBrightnessMode() {
+        brightnessController.toggleMinimumBrightness()
+    }
+
+    @objc private func presentShortcutDialog() {
+        if let shortcutWindow {
+            shortcutWindow.makeKeyAndOrderFront(nil)
+            NSApplication.shared.activate(ignoringOtherApps: true)
+            return
+        }
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 360, height: 170),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "最低亮度快捷键"
+        window.isReleasedWhenClosed = false
+        window.delegate = self
+
+        let contentView = NSView(frame: window.contentRect(forFrameRect: window.frame))
+        let label = NSTextField(labelWithString: "按下新的全局快捷键")
+        label.frame = NSRect(x: 20, y: 122, width: 320, height: 20)
+        contentView.addSubview(label)
+
+        let field = NSTextField(frame: NSRect(x: 20, y: 86, width: 320, height: 26))
+        field.stringValue = globalHotKey.shortcut.displayString
+        field.alignment = .center
+        field.isEditable = false
+        field.isSelectable = false
+        contentView.addSubview(field)
+
+        let hint = NSTextField(labelWithString: "至少包含 Command 或 Control；Esc 取消")
+        hint.frame = NSRect(x: 20, y: 56, width: 320, height: 20)
+        hint.textColor = .secondaryLabelColor
+        hint.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        contentView.addSubview(hint)
+
+        let cancelButton = NSButton(title: "取消", target: self, action: #selector(closeShortcutDialog))
+        cancelButton.frame = NSRect(x: 240, y: 12, width: 100, height: 28)
+        cancelButton.keyEquivalent = "\u{1b}"
+        contentView.addSubview(cancelButton)
+
+        window.contentView = contentView
+        window.center()
+        shortcutWindow = window
+        shortcutField = field
+        shortcutHint = hint
+        installShortcutEventMonitor()
+        NSApplication.shared.setActivationPolicy(.regular)
+        window.makeKeyAndOrderFront(nil)
+        NSApplication.shared.activate(ignoringOtherApps: true)
+    }
+
+    @objc private func closeShortcutDialog() {
+        shortcutWindow?.close()
+    }
+
+    private func installShortcutEventMonitor() {
+        guard shortcutEventMonitor == nil else { return }
+        shortcutEventMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, let window = self.shortcutWindow else { return event }
+            guard window.isKeyWindow else { return event }
+            if event.keyCode == UInt16(kVK_Escape) {
+                self.closeShortcutDialog()
+                return nil
+            }
+
+            let shortcut = HotKeyShortcut.from(event: event)
+            guard shortcut.isValid else {
+                self.shortcutHint?.textColor = .systemRed
+                self.shortcutHint?.stringValue = "请至少同时按住 Command 或 Control"
+                return nil
+            }
+            if let error = self.globalHotKey.updateShortcut(shortcut) {
+                self.shortcutField?.stringValue = shortcut.displayString
+                self.shortcutHint?.textColor = .systemRed
+                self.shortcutHint?.stringValue = error
+                return nil
+            }
+
+            self.updateInterface()
+            self.closeShortcutDialog()
+            return nil
         }
     }
 
@@ -236,8 +358,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
-        customDurationWindow = nil
-        customDurationField = nil
+        guard let window = notification.object as? NSWindow else { return }
+        if window === customDurationWindow {
+            customDurationWindow = nil
+            customDurationField = nil
+        }
+        if window === shortcutWindow {
+            shortcutWindow = nil
+            shortcutField = nil
+            shortcutHint = nil
+            if let shortcutEventMonitor {
+                NSEvent.removeMonitor(shortcutEventMonitor)
+                self.shortcutEventMonitor = nil
+            }
+        }
         NSApplication.shared.setActivationPolicy(.accessory)
     }
 
@@ -362,6 +496,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         closedDisplayMenuItem.title = "合盖保持唤醒（需接电源）"
         closedDisplayMenuItem.toolTip = "阻止系统合盖睡眠；内置显示屏在合盖后会关闭"
         closedDisplayMenuItem.state = keepAwakeWhenLidClosed ? .on : .off
+        brightnessMenuItem.title = brightnessController.isTransitioning
+            ? "最低亮度模式：切换中…"
+            : (brightnessController.isActive ? "关闭最低亮度模式" : "开启最低亮度模式")
+        brightnessMenuItem.state = brightnessController.isActive ? .on : .off
+        brightnessMenuItem.toolTip = brightnessController.issueDescription
+            ?? "将所有可控显示器降到最低亮度；关闭时恢复原亮度"
+        brightnessShortcutMenuItem.title = "亮度快捷键：\(globalHotKey.shortcut.displayString)"
 
         if let expirationDate {
             let remainingSeconds = max(0, Int(expirationDate.timeIntervalSinceNow.rounded(.up)))
