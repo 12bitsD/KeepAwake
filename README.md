@@ -35,7 +35,7 @@
   <tr>
     <td width="50%" valign="top">
       <strong>01 / 下载</strong><br><br>
-      <a href="https://github.com/12bitsD/KeepAwake/releases/download/v1.2.0/KeepAwake-1.2.0-macos-arm64.dmg"><strong>下载 KeepAwake v1.2.0 DMG</strong></a><br><br>
+      <a href="https://github.com/12bitsD/KeepAwake/releases/download/v1.3.0/KeepAwake-1.3.0-macos-arm64.dmg"><strong>下载 KeepAwake v1.3.0 DMG</strong></a><br><br>
       Apple Silicon Mac（arm64）<br>
       macOS 12.0 或更高版本
     </td>
